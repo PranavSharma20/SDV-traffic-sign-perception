@@ -1,0 +1,29 @@
+# Virtual environment & Python caches
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Datasets, archives & training outputs
+datasets/
+data/
+runs/
+*.zip
+*.cache
+
+# Model weights & compiled runtimes (upload .pt files via GitHub Releases instead)
+*.pt
+*.onnx
+*.engine
+*_openvino_model/
+
+# Videos & scratch files (upload tracked MP4 via GitHub Releases)
+*.mp4
+kernel.errors.txt
+bus.jpg
+road.jpg
+outputs/eigencam/
+
+# OS clutter
+.DS_Store
+Thumbs.db

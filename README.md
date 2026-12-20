@@ -6,9 +6,7 @@ A full-stack, real-time traffic sign detection, multi-frame tracking, explainabi
 
 ## System Architecture
 
-```mermaid
 ![System Architecture](system_architecture.png)
-```
 
 ---
 

@@ -1,0 +1,66 @@
+rosbag2_bagfile_information:
+  version: 9
+  storage_identifier: mcap
+  duration:
+    nanoseconds: 9916263139
+  starting_time:
+    nanoseconds_since_epoch: 1797776544051585244
+  message_count: 255
+  topics_with_message_count:
+    - topic_metadata:
+        name: /sdv/perception/traffic_signs
+        type: vision_msgs/msg/Detection2DArray
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 0
+            reliability: reliable
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: RIHS01_214274120007f4a683866481336b70310268cfa107aebe9d594a6acf75bda968
+      message_count: 239
+    - topic_metadata:
+        name: /sdv/planning/sign_advisory
+        type: std_msgs/msg/String
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 0
+            reliability: reliable
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18
+      message_count: 16
+  compression_format: ""
+  compression_mode: ""
+  relative_file_paths:
+    - sdv_demo_bag_0.mcap
+  files:
+    - path: sdv_demo_bag_0.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1797776544051585244
+      duration:
+        nanoseconds: 9916263139
+      message_count: 255
+  custom_data: ~
+  ros_distro: jazzy

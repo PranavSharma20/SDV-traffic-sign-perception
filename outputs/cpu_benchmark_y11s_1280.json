@@ -1,0 +1,18 @@
+{
+  "imgsz": [
+    768,
+    1280
+  ],
+  "pytorch_cpu": {
+    "avg_ms": 403.2,
+    "fps": 2.48
+  },
+  "onnx_cpu": {
+    "avg_ms": 697.47,
+    "fps": 1.43
+  },
+  "openvino_cpu": {
+    "avg_ms": 1479.07,
+    "fps": 0.68
+  }
+}

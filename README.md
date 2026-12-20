@@ -7,27 +7,7 @@ A full-stack, real-time traffic sign detection, multi-frame tracking, explainabi
 ## System Architecture
 
 ```mermaid
-flowchart LR
-    subgraph Data["1. Data & Training (Kaggle T4)"]
-        A[GTSDB 43 Classes<br/>540 Train / 60 Val / 300 Test] --> B[Sign-Safe Augmentation<br/>fliplr=0.0, 1280px]
-        B --> C[Custom DetectionTrainer<br/>TverskyFusion in C3k2]
-    end
-
-    subgraph Edge["2. Edge Acceleration"]
-        C --> D1[TensorRT FP16<br/>T4 GPU: 5.1 ms / 196.3 FPS]
-        C --> D2[OpenVINO CPU<br/>i5-8350U: 234 ms / 4.27 FPS]
-    end
-
-    subgraph Perception["3. Video Perception & XAI"]
-        D2 --> E[ByteTrack + 7-Frame<br/>Majority Vote Smoothing]
-        C --> F[Detection HiResCAM<br/>P3 + P4 Neck Saliency]
-    end
-
-    subgraph ROS2["4. ROS 2 Jazzy Middleware (WSL 2)"]
-        E --> G[sign_perception_node<br/>24 Hz Publisher]
-        G -->|/sdv/perception/traffic_signs<br/>vision_msgs/Detection2DArray| H[sdv_safety_monitor<br/>ADAS Decision Node]
-        H -->|/sdv/planning/sign_advisory<br/>std_msgs/String JSON| I[MCAP ROS 2 Bag<br/>255 msgs / 9.92s]
-    end
+![System Architecture](system_architecture.png)
 ```
 
 ---

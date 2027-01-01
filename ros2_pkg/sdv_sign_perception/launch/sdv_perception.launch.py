@@ -15,6 +15,7 @@ def generate_launch_description():
     confirmed_arg = DeclareLaunchArgument('confirmed_only', default_value='true')
     rate_arg = DeclareLaunchArgument('rate_hz', default_value='24.0')
     min_conf_arg = DeclareLaunchArgument('min_confidence', default_value='0.40')
+    stale_timeout_arg = DeclareLaunchArgument('stale_timeout_sec', default_value='1.5')
 
     return LaunchDescription([
         loop_arg,
@@ -24,12 +25,16 @@ def generate_launch_description():
         confirmed_arg,
         rate_arg,
         min_conf_arg,
+        stale_timeout_arg,
         Node(
             package='sdv_sign_perception',
             executable='sdv_safety_monitor',
             name='sdv_safety_monitor',
             output='screen',
-            parameters=[{'min_confidence': LaunchConfiguration('min_confidence')}],
+            parameters=[{
+                'min_confidence': LaunchConfiguration('min_confidence'),
+                'stale_timeout_sec': LaunchConfiguration('stale_timeout_sec'),
+            }],
         ),
         Node(
             package='sdv_sign_perception',

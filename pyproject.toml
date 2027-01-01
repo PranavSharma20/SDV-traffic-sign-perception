@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sdv-traffic-sign-perception"
+version = "1.0.0"
+description = "Edge-deployable traffic sign perception pipeline for Software-Defined Vehicles (SDVs)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Pranav Sharma" }]
+dependencies = []
+
+[project.optional-dependencies]
+data = [
+    "Pillow>=10.0",
+    "remotezip>=0.12",
+]
+ml = [
+    "torch>=2.1",
+    "ultralytics>=8.3",
+    "numpy>=1.24",
+    "opencv-python-headless>=4.8",
+]
+edge = [
+    "onnx>=1.15",
+    "onnxruntime>=1.17",
+    "openvino>=2024.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "flake8>=7.0",
+    "PyYAML>=6.0",
+]
+
+[tool.setuptools]
+py-modules = [
+    "fetch_test_gt",
+    "prepare_gtsdb",
+    "tversky_fusion_yolo",
+    "tversky_yolo",
+    "run_stage4_local",
+    "run_stage5_hirescam",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["ros2_pkg", "outputs", "venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Imported for pickle deserialization side effect when loading TverskyFusion checkpoints
+"run_stage5_hirescam.py" = ["F401", "W292"]
+# Pre-existing missing EOF newlines; cleaned up when each script is refactored into a CLI
+"fetch_test_gt.py" = ["W292"]
+"run_stage4_local.py" = ["W292"]

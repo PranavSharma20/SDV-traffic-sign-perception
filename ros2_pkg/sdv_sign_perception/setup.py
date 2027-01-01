@@ -22,6 +22,7 @@ setup(
     entry_points={
         'console_scripts': [
             'sign_perception_node = sdv_sign_perception.sign_perception_node:main',
+            'live_perception_node = sdv_sign_perception.live_perception_node:main',
             'sdv_safety_monitor = sdv_sign_perception.sdv_safety_monitor:main',
         ],
     },

@@ -1,21 +1,98 @@
+"""Side-by-side (or single-model) Detection HiResCAM explainability generator with EBPG faithfulness metric."""
+
+from __future__ import annotations
+
+import argparse
 import glob
+import json
 import os
-import cv2
-import numpy as np
-import torch
-import torch.nn.functional as F
-import tversky_fusion_yolo
-from ultralytics import YOLO
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
-os.makedirs("outputs/gradcam", exist_ok=True)
-
-BASE_PT = "best_baseline_y11s_1280.pt"
-TFUS_PT = "best_tverskyfusion_y11s_1280.pt"
-IMGSZ = (768, 1280)       # (H, W)
-TARGET_LAYERS = (16, 19)  # P3 (small signs) + P4 (medium signs) neck outputs
+DEFAULT_IMGSZ = (768, 1280)  # (H, W)
+DEFAULT_TARGET_LAYERS = (16, 19)  # P3 (small signs) + P4 (medium signs) neck outputs
 
 
-def letterbox_exact(img_bgr, new_shape=IMGSZ):
+def parse_int_list(raw: str) -> tuple[int, ...]:
+    """Parse a comma-separated list of integers."""
+    values = [item.strip() for item in raw.split(",") if item.strip()]
+    if not values:
+        raise argparse.ArgumentTypeError("Expected at least one integer.")
+    try:
+        return tuple(int(v) for v in values)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid integer list: {raw!r}") from exc
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", default="best_baseline_y11s_1280.pt", help="Baseline .pt checkpoint")
+    parser.add_argument(
+        "--tversky",
+        default="best_tverskyfusion_y11s_1280.pt",
+        help="Optional TverskyFusion .pt checkpoint (pass '' for single-model mode)",
+    )
+    parser.add_argument("--video", default="clip.mp4", help="Optional dashcam video to sample frames from")
+    parser.add_argument("--frames", type=parse_int_list, default=(10, 170, 225), help="Comma-separated frame indices")
+    parser.add_argument("--images", nargs="*", default=None, help="Explicit image paths or glob patterns")
+    parser.add_argument("--output-dir", type=Path, default=Path("outputs/gradcam"), help="Output directory for PNGs")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto", help="Compute device")
+    parser.add_argument("--imgsz", nargs=2, type=int, default=list(DEFAULT_IMGSZ), metavar=("H", "W"))
+    parser.add_argument("--conf", type=float, default=0.25, help="Detection confidence threshold")
+    parser.add_argument("--iou", type=float, default=0.50, help="NMS IoU threshold")
+    parser.add_argument(
+        "--layers",
+        type=parse_int_list,
+        default=DEFAULT_TARGET_LAYERS,
+        help="Comma-separated neck layer indices for HiResCAM",
+    )
+    parser.add_argument("--save-metrics", type=Path, default=None, help="Optional JSON output for EBPG metrics")
+    return parser.parse_args(argv)
+
+
+def resolve_device(requested: str) -> str:
+    """Resolve 'auto' to 'cuda' if available, else 'cpu'."""
+    if requested != "auto":
+        return requested
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def compute_box_energy_ratio(cam_map: Any, boxes_xyxy: Sequence[Sequence[float]]) -> float:
+    """Compute Energy-Based Pointing Game (EBPG): fraction of saliency energy inside predicted boxes.
+
+    Uses a union mask so overlapping boxes never double-count energy above 1.0.
+    """
+    import numpy as np
+
+    cam = np.asarray(cam_map, dtype=np.float32)
+    if cam.ndim != 2 or cam.size == 0 or not boxes_xyxy:
+        return 0.0
+    cam = np.maximum(cam, 0.0)
+    total_energy = float(cam.sum())
+    if total_energy <= 1e-8:
+        return 0.0
+
+    h, w = cam.shape
+    mask = np.zeros((h, w), dtype=bool)
+    for box in boxes_xyxy:
+        x1 = int(np.clip(np.floor(box[0]), 0, w))
+        y1 = int(np.clip(np.floor(box[1]), 0, h))
+        x2 = int(np.clip(np.ceil(box[2]), 0, w))
+        y2 = int(np.clip(np.ceil(box[3]), 0, h))
+        if x2 > x1 and y2 > y1:
+            mask[y1:y2, x1:x2] = True
+
+    if not mask.any():
+        return 0.0
+    return float(cam[mask].sum() / total_energy)
+
+
+def letterbox_exact(img_bgr: Any, new_shape: tuple[int, int] = DEFAULT_IMGSZ):
+    import cv2
+
     h, w = img_bgr.shape[:2]
     nh, nw = new_shape
     scale = min(nh / h, nw / w)
@@ -31,12 +108,25 @@ def letterbox_exact(img_bgr, new_shape=IMGSZ):
     return padded, (top, bottom, left, right)
 
 
-def run_hirescam(model, img_bgr):
-    padded, (top, bottom, left, right) = letterbox_exact(img_bgr, IMGSZ)
-    nh, nw = IMGSZ
+def run_hirescam(
+    model: Any,
+    img_bgr: Any,
+    imgsz: tuple[int, int] = DEFAULT_IMGSZ,
+    target_layers: tuple[int, ...] = DEFAULT_TARGET_LAYERS,
+    conf: float = 0.25,
+    iou: float = 0.50,
+    device: str = "cpu",
+) -> tuple[Any, int, float]:
+    import cv2
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    padded, (top, bottom, left, right) = letterbox_exact(img_bgr, imgsz)
+    nh, nw = imgsz
 
     # 1. Standard Ultralytics prediction for exact boxes & detected class IDs
-    res = model.predict(padded, imgsz=IMGSZ, conf=0.25, iou=0.50, device="cpu", verbose=False)[0]
+    res = model.predict(padded, imgsz=imgsz, conf=conf, iou=iou, device=device, verbose=False)[0]
     det_classes = (
         sorted(set(res.boxes.cls.cpu().numpy().astype(int).tolist()))
         if (res.boxes is not None and len(res.boxes) > 0)
@@ -46,54 +136,81 @@ def run_hirescam(model, img_bgr):
     oh, ow = img_bgr.shape[:2]
     y2_crop = nh - bottom if bottom > 0 else nh
     x2_crop = nw - right if right > 0 else nw
+    sx = ow / max(1, x2_crop - left)
+    sy = oh / max(1, y2_crop - top)
+
+    mapped_boxes: list[tuple[int, int, int, int]] = []
+    det_labels: list[str] = []
+    if res.boxes is not None and len(res.boxes) > 0:
+        for box, score, cls_id in zip(
+            res.boxes.xyxy.cpu().numpy(),
+            res.boxes.conf.cpu().numpy(),
+            res.boxes.cls.cpu().numpy().astype(int),
+        ):
+            x1 = int(np.clip((box[0] - left) * sx, 0, ow - 1))
+            y1 = int(np.clip((box[1] - top) * sy, 0, oh - 1))
+            x2 = int(np.clip((box[2] - left) * sx, 0, ow - 1))
+            y2 = int(np.clip((box[3] - top) * sy, 0, oh - 1))
+            mapped_boxes.append((x1, y1, x2, y2))
+            det_labels.append(f"{model.names[cls_id]} {score:.2f}")
 
     # 2. If signs were detected, compute exact Detection HiResCAM via backprop from Detect.cv3
+    ebpg = 0.0
     if det_classes:
-        net = model.model.eval().float()
+        torch_device = torch.device(device)
+        net = model.model.to(torch_device).eval().float()
         seq = net.model
         detect = seq[-1]
 
-        acts = {}
-        cls_logits = []
+        acts: dict[int, Any] = {}
+        cls_logits: list[Any] = []
         hooks = []
 
-        for idx in TARGET_LAYERS:
-            def _make_act_hook(layer_idx):
+        for idx in target_layers:
+            if not (0 <= idx < len(seq)):
+                raise IndexError(f"Target layer index {idx} out of bounds for model with {len(seq)} layers")
+
+            def _make_act_hook(layer_idx: int):
                 def _hook(_mod, _inp, out):
                     t = out[0] if isinstance(out, (tuple, list)) else out
                     t.retain_grad()
                     acts[layer_idx] = t
+
                 return _hook
+
             hooks.append(seq[idx].register_forward_hook(_make_act_hook(idx)))
 
         for i in range(detect.nl):
             def _cls_hook(_mod, _inp, out):
                 cls_logits.append(out)
+
             hooks.append(detect.cv3[i][-1].register_forward_hook(_cls_hook))
 
         img_rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
-        x = (torch.from_numpy(img_rgb).permute(2, 0, 1).unsqueeze(0).float() / 255.0).requires_grad_(True)
+        x = (
+            torch.from_numpy(img_rgb).permute(2, 0, 1).unsqueeze(0).float().to(torch_device) / 255.0
+        ).requires_grad_(True)
 
         try:
             with torch.enable_grad():
                 net.zero_grad(set_to_none=True)
                 net(x)
 
-                # Sum positive sign probabilities for the detected classes across all FPN scales
-                score = torch.tensor(0.0)
+                # Keep score on the same device as the activations (fixes CPU/CUDA mismatch)
+                score_acc = torch.zeros((), device=x.device)
                 for logits in cls_logits:
-                    probs = torch.sigmoid(logits[0])  # [43, H, W]
+                    probs = torch.sigmoid(logits[0])  # [K, H, W]
                     for c in det_classes:
                         p = probs[c]
                         hot = p[p > 0.20]
-                        score = score + (hot.sum() if hot.numel() > 0 else p.max())
+                        score_acc = score_acc + (hot.sum() if hot.numel() > 0 else p.max())
 
-                score.backward()
+                score_acc.backward()
 
             fused_cam = np.zeros((nh, nw), dtype=np.float32)
-            for idx in TARGET_LAYERS:
-                act = acts[idx].detach()[0]       # [C, H, W]
-                grad = acts[idx].grad.detach()[0] # [C, H, W]
+            for idx in target_layers:
+                act = acts[idx].detach()[0]  # [C, H, W]
+                grad = acts[idx].grad.detach()[0]  # [C, H, W]
                 cam = F.relu((grad * act).sum(dim=0)).cpu().numpy()
                 if cam.max() > 1e-8:
                     cam = cam / cam.max()
@@ -107,6 +224,7 @@ def run_hirescam(model, img_bgr):
             net.zero_grad(set_to_none=True)
 
         cam_cropped = cv2.resize(fused_cam[top:y2_crop, left:x2_crop], (ow, oh))
+        ebpg = compute_box_energy_ratio(cam_cropped, mapped_boxes)
         heatmap = cv2.applyColorMap(np.uint8(255 * cam_cropped), cv2.COLORMAP_JET)
 
         # Saliency-masked blending: keep background crisp, light up only sign-focused regions
@@ -116,83 +234,145 @@ def run_hirescam(model, img_bgr):
         overlay = img_bgr.copy()
 
     # 3. Draw crisp boxes with dark backing pill for readability
-    n_det = 0
-    sx = ow / (x2_crop - left)
-    sy = oh / (y2_crop - top)
-    if res.boxes is not None and len(res.boxes) > 0:
-        n_det = len(res.boxes)
-        for box, conf, cls_id in zip(
-            res.boxes.xyxy.cpu().numpy(),
-            res.boxes.conf.cpu().numpy(),
-            res.boxes.cls.cpu().numpy().astype(int),
-        ):
-            x1 = int(np.clip((box[0] - left) * sx, 0, ow - 1))
-            y1 = int(np.clip((box[1] - top) * sy, 0, oh - 1))
-            x2 = int(np.clip((box[2] - left) * sx, 0, ow - 1))
-            y2 = int(np.clip((box[3] - top) * sy, 0, oh - 1))
-            label = f"{model.names[cls_id]} {conf:.2f}"
-            cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 255, 0), 2)
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-            ty = max(th + 6, y1 - 6)
-            cv2.rectangle(overlay, (x1, ty - th - 4), (x1 + tw + 6, ty + 4), (0, 0, 0), -1)
-            cv2.putText(overlay, label, (x1 + 3, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2, cv2.LINE_AA)
+    for (x1, y1, x2, y2), label in zip(mapped_boxes, det_labels):
+        cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+        ty = max(th + 6, y1 - 6)
+        cv2.rectangle(overlay, (x1, ty - th - 4), (x1 + tw + 6, ty + 4), (0, 0, 0), -1)
+        cv2.putText(overlay, label, (x1 + 3, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2, cv2.LINE_AA)
 
-    return overlay, n_det
+    return overlay, len(mapped_boxes), ebpg
 
 
-def add_banner(img, title):
+def add_banner(img: Any, title: str) -> Any:
+    import cv2
+    import numpy as np
+
     _, w = img.shape[:2]
     banner = np.zeros((46, w, 3), dtype=np.uint8)
-    cv2.putText(banner, title, (14, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(banner, title, (14, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2, cv2.LINE_AA)
     return np.vstack([banner, img])
 
 
-print("Loading Baseline and TverskyFusion 1280 models...")
-base_model = YOLO(BASE_PT)
-tfus_model = YOLO(TFUS_PT)
+def collect_samples(args: argparse.Namespace) -> list[tuple[str, Any]]:
+    import cv2
 
-samples = []
-cap = cv2.VideoCapture("clip.mp4")
-for f_idx, tag in [
-    (10, "clip_f010_speed30_priority"),
-    (170, "clip_f170_school_crossing"),
-    (225, "clip_f225_giveway_noentry"),
-]:
-    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-    ok, frm = cap.read()
-    if ok:
-        samples.append((tag, frm))
-cap.release()
+    samples: list[tuple[str, Any]] = []
+    if args.video and os.path.isfile(args.video):
+        cap = cv2.VideoCapture(args.video)
+        if not cap.isOpened():
+            print(f"[WARN] Could not open video: {args.video}")
+        else:
+            try:
+                for f_idx in args.frames:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+                    ok, frm = cap.read()
+                    if ok:
+                        samples.append((f"clip_f{f_idx:03d}", frm))
+                    else:
+                        print(f"[WARN] Could not read frame {f_idx} from {args.video}")
+            finally:
+                cap.release()
 
-test_imgs = sorted(
-    glob.glob("datasets/**/images/test/*.jpg", recursive=True)
-    + glob.glob("datasets/**/images/test/*.png", recursive=True)
-    + glob.glob("data/**/images/test/*.jpg", recursive=True)
-    + glob.glob("data/**/images/test/*.png", recursive=True)
-)
-if test_imgs:
-    for k in [len(test_imgs) // 6, len(test_imgs) // 2, (5 * len(test_imgs)) // 6]:
-        p = test_imgs[k]
+    image_paths: list[str] = []
+    if args.images:
+        for pattern in args.images:
+            matches = sorted(glob.glob(pattern, recursive=True))
+            image_paths.extend(matches if matches else [pattern])
+    else:
+        test_imgs = sorted(
+            glob.glob("datasets/**/images/test/*.jpg", recursive=True)
+            + glob.glob("datasets/**/images/test/*.png", recursive=True)
+            + glob.glob("data/**/images/test/*.jpg", recursive=True)
+            + glob.glob("data/**/images/test/*.png", recursive=True)
+        )
+        if test_imgs:
+            for k in (len(test_imgs) // 6, len(test_imgs) // 2, (5 * len(test_imgs)) // 6):
+                image_paths.append(test_imgs[k])
+
+    for p in image_paths:
         frm = cv2.imread(p)
         if frm is not None:
-            stem = os.path.splitext(os.path.basename(p))[0]
-            samples.append((f"gtsdb_test_{stem}", frm))
+            stem = Path(p).stem
+            samples.append((f"img_{stem}", frm))
+        else:
+            print(f"[WARN] Could not read image: {p}")
 
-print(f"Generating sign-focused HiResCAM visuals for {len(samples)} images...")
-for tag, frm in samples:
-    left_img, n_base = run_hirescam(base_model, frm)
-    right_img, n_tfus = run_hirescam(tfus_model, frm)
-    left_panel = add_banner(left_img, f"YOLO11s Baseline (1280) | {n_base} dets")
-    right_panel = add_banner(right_img, f"TverskyFusion-YOLO11s (1280) | {n_tfus} dets")
+    return samples
 
-    h, w = left_panel.shape[:2]
-    scale = 960.0 / w
-    lp = cv2.resize(left_panel, (960, int(h * scale)))
-    rp = cv2.resize(right_panel, (960, int(h * scale)))
-    combined = np.hstack([lp, np.full((lp.shape[0], 6, 3), 255, dtype=np.uint8), rp])
 
-    out_path = os.path.join("outputs", "gradcam", f"hirescam_{tag}.png")
-    cv2.imwrite(out_path, combined)
-    print(f"  Saved {out_path} (Baseline: {n_base} dets | TverskyFusion: {n_tfus} dets)")
+def main(argv: list[str] | None = None) -> int:
+    import cv2
+    import numpy as np
+    from ultralytics import YOLO
 
-print("\nDone! Open outputs\\gradcam to inspect the crisp heatmaps.")
+    import tversky_fusion_yolo  # noqa: F401  # needed for checkpoint unpickling
+
+    args = parse_args(argv)
+    device = resolve_device(args.device)
+    imgsz = (int(args.imgsz[0]), int(args.imgsz[1]))
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+
+    if not os.path.isfile(args.baseline):
+        raise SystemExit(f"Baseline weights not found: {args.baseline}")
+    base_model = YOLO(args.baseline)
+
+    compare_mode = bool(args.tversky)
+    tfus_model = None
+    if compare_mode:
+        if not os.path.isfile(args.tversky):
+            raise SystemExit(f"TverskyFusion weights not found: {args.tversky} (pass --tversky '' for single-model mode)")
+        tfus_model = YOLO(args.tversky)
+
+    samples = collect_samples(args)
+    if not samples:
+        raise SystemExit("No input frames or images found. Provide --video or --images.")
+
+    print(f"Generating Detection HiResCAM visuals for {len(samples)} sample(s) on device={device}...")
+    metrics_rows: list[dict[str, Any]] = []
+
+    for tag, frm in samples:
+        left_img, n_base, ebpg_base = run_hirescam(
+            base_model, frm, imgsz=imgsz, target_layers=args.layers, conf=args.conf, iou=args.iou, device=device
+        )
+        left_panel = add_banner(left_img, f"Baseline | {n_base} dets | EBPG={ebpg_base:.2f}")
+        row: dict[str, Any] = {
+            "sample": tag,
+            "baseline": {"detections": n_base, "ebpg": round(ebpg_base, 4)},
+        }
+
+        if compare_mode and tfus_model is not None:
+            right_img, n_tfus, ebpg_tfus = run_hirescam(
+                tfus_model, frm, imgsz=imgsz, target_layers=args.layers, conf=args.conf, iou=args.iou, device=device
+            )
+            right_panel = add_banner(right_img, f"TverskyFusion | {n_tfus} dets | EBPG={ebpg_tfus:.2f}")
+            h, w = left_panel.shape[:2]
+            scale = 960.0 / w
+            lp = cv2.resize(left_panel, (960, int(h * scale)))
+            rp = cv2.resize(right_panel, (960, int(h * scale)))
+            combined = np.hstack([lp, np.full((lp.shape[0], 6, 3), 255, dtype=np.uint8), rp])
+            row["tversky_fusion"] = {"detections": n_tfus, "ebpg": round(ebpg_tfus, 4)}
+            out_path = args.output_dir / f"hirescam_{tag}.png"
+            print(
+                f"  Saved {out_path} (Baseline: {n_base} dets, EBPG={ebpg_base:.3f} | "
+                f"TverskyFusion: {n_tfus} dets, EBPG={ebpg_tfus:.3f})"
+            )
+        else:
+            combined = left_panel
+            out_path = args.output_dir / f"hirescam_{tag}.png"
+            print(f"  Saved {out_path} (Baseline: {n_base} dets, EBPG={ebpg_base:.3f})")
+
+        cv2.imwrite(str(out_path), combined)
+        metrics_rows.append(row)
+
+    if args.save_metrics is not None:
+        args.save_metrics.parent.mkdir(parents=True, exist_ok=True)
+        args.save_metrics.write_text(json.dumps({"device": device, "results": metrics_rows}, indent=2) + "\n", encoding="utf-8")
+        print(f"Saved metrics to {args.save_metrics}")
+
+    print(f"\nDone! Inspect outputs in {args.output_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

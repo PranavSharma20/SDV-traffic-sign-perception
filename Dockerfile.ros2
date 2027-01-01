@@ -1,0 +1,27 @@
+FROM ros:jazzy-ros-base
+
+SHELL ["/bin/bash", "-c"]
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-jazzy-vision-msgs \
+    ros-jazzy-cv-bridge \
+    ros-jazzy-rosbag2-storage-mcap \
+    python3-opencv \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV SDV_PROJECT_ROOT=/sdv_project
+WORKDIR /ros2_ws
+
+COPY ros2_pkg/sdv_sign_perception /ros2_ws/src/sdv_sign_perception
+COPY outputs/clip_tracks_1280.json /sdv_project/outputs/clip_tracks_1280.json
+COPY outputs/ros2_bag_sdv_demo /sdv_project/outputs/ros2_bag_sdv_demo
+
+RUN source /opt/ros/jazzy/setup.bash \
+    && colcon build --packages-select sdv_sign_perception
+
+RUN printf '#!/bin/bash\nset -e\nsource /opt/ros/jazzy/setup.bash\nsource /ros2_ws/install/setup.bash\nexec "$@"\n' \
+    > /ros_entrypoint_sdv.sh \
+    && chmod +x /ros_entrypoint_sdv.sh
+
+ENTRYPOINT ["/ros_entrypoint_sdv.sh"]
+CMD ["ros2", "launch", "sdv_sign_perception", "sdv_perception.launch.py", "tracks_json:=/sdv_project/outputs/clip_tracks_1280.json"]

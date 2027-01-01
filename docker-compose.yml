@@ -1,0 +1,27 @@
+services:
+  ros2-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile.ros2
+    container_name: sdv-ros2-demo
+    command: >
+      ros2 launch sdv_sign_perception sdv_perception.launch.py
+      tracks_json:=/sdv_project/outputs/clip_tracks_1280.json
+
+  ros2-bag-info:
+    build:
+      context: .
+      dockerfile: Dockerfile.ros2
+    command: ros2 bag info /sdv_project/outputs/ros2_bag_sdv_demo
+
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: pytest -v tests/
+
+  track-analytics:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: python analyze_tracks.py outputs/clip_tracks_1280.json

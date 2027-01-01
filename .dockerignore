@@ -1,0 +1,16 @@
+.git/
+.github/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+datasets/
+data/
+runs/
+*.zip
+*.pt
+*.onnx
+*.engine
+*_openvino_model/
+*.mp4
+system_architecture.png

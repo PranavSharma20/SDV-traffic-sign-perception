@@ -9,7 +9,26 @@ A full-stack, real-time traffic sign detection, multi-frame tracking, explainabi
 ![System Architecture](system_architecture.png)
 
 ---
+## One-Command Docker Quickstart
 
+Reproduce the ROS 2 Jazzy ADAS pipeline, inspect the recorded MCAP bag, or run the full automated test suite on Windows, macOS, or Linux without installing ROS 2 or Python dependencies locally (requires [Docker Desktop](https://www.docker.com/products/docker-desktop/)):
+
+```bash
+# 1. Run the live ROS 2 Jazzy publisher + 43-class ADAS safety monitor (240 frames @ 24 Hz)
+docker compose run --rm ros2-demo
+
+# 2. Inspect the verified 255-message MCAP bag recording
+docker compose run --rm ros2-bag-info
+
+# 3. Run the full automated verification suite (pytest)
+docker compose run --rm test
+
+# 4. Run offline ByteTrack class-flip & stability analytics
+docker compose run --rm track-analytics
+```
+> `docker compose run --rm` automatically removes each one-off container on exit. `Dockerfile.ros2` builds from `ros:jazzy-ros-base`, and `Dockerfile` uses CPU-only PyTorch on `python:3.12-slim`.
+
+---
 ## Key Research & Engineering Contributions
 
 Rather than running an off-the-shelf detector, this project audited and extended **Tversky-YOLO (Ben-Abbou et al., 2026)** at an edge-deployable `YOLO11s` scale (`9.44M` parameters). Four critical implementation gaps in the public reference code were identified and resolved:

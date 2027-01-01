@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-checks:
+    name: Python Lint & Tests (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Bytecode syntax check
+        run: python -m compileall -q .
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Run pytest
+        run: pytest -v tests/
+
+  detect-ros2-changes:
+    name: Detect ROS 2 Changes
+    runs-on: ubuntu-latest
+    outputs:
+      ros2: ${{ steps.filter.outputs.ros2 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for ros2_pkg or CI workflow changes
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+            CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          else
+            BEFORE_SHA="${{ github.event.before }}"
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              CHANGED="$(git show --pretty="" --name-only "${{ github.sha }}")"
+            else
+              CHANGED="$(git diff --name-only "$BEFORE_SHA" "${{ github.sha }}")"
+            fi
+          fi
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -qE '^ros2_pkg/'; then
+            echo "ros2=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ros2=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  ros2-checks:
+    name: ROS 2 Jazzy Build & Test
+    needs: detect-ros2-changes
+    if: needs.detect-ros2-changes.outputs.ros2 == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ros:jazzy-ros-base
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install ROS 2 package dependencies
+        shell: bash
+        run: |
+          apt-get update
+          command -v rosdep >/dev/null 2>&1 || apt-get install -y --no-install-recommends python3-rosdep
+          test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init
+          rosdep update
+          mkdir -p /tmp/ros2_ws/src
+          cp -r ros2_pkg/sdv_sign_perception /tmp/ros2_ws/src/
+          rosdep install --from-paths /tmp/ros2_ws/src --ignore-src -r -y
+          apt-get install -y --no-install-recommends python3-opencv python3-pytest
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Build with colcon
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cd /tmp/ros2_ws
+          colcon build --packages-select sdv_sign_perception --symlink-install
+
+      - name: Test with colcon
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source /tmp/ros2_ws/install/setup.bash
+          cd /tmp/ros2_ws
+          colcon test --packages-select sdv_sign_perception
+          colcon test-result --verbose

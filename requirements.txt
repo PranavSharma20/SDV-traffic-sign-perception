@@ -1,0 +1,7 @@
+# Core ML, vision, and data preparation dependencies
+ultralytics>=8.3
+torch>=2.1
+numpy>=1.24
+opencv-python-headless>=4.8
+Pillow>=10.0
+remotezip>=0.12
